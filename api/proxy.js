@@ -1,11 +1,20 @@
 export const config = {
   api: {
-    bodyParser: false, // отключаем встроенный парсер
+    bodyParser: false, // мы будем сами читать тело, когда нужно
   },
 };
 
-// Читает тело запроса (ReadableStream) и возвращает Buffer
+// Читает тело запроса в буфер, только если оно есть
 async function readBody(req) {
+  // Для методов, которые не передают тело, сразу возвращаем пустой буфер
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    return Buffer.alloc(0);
+  }
+  // Если нет заголовка content-length или transfer-encoding, тоже считаем, что тела нет
+  const hasBody = req.headers['content-length'] || req.headers['transfer-encoding'];
+  if (!hasBody) {
+    return Buffer.alloc(0);
+  }
   return new Promise((resolve, reject) => {
     const chunks = [];
     req.on('data', chunk => chunks.push(chunk));
@@ -21,19 +30,18 @@ export default async function handler(req, res) {
     return;
   }
 
-  // CORS-заголовки (разрешаем всё необходимое для WebDAV)
+  // CORS-заголовки
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, PROPFIND, OPTIONS, DELETE, MKCOL');
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Depth, Accept');
   res.setHeader('Access-Control-Max-Age', '86400');
 
-  // Preflight (OPTIONS)
   if (req.method === 'OPTIONS') {
     res.status(200).end();
     return;
   }
 
-  // Собираем заголовки для запроса к целевому серверу (исключая служебные)
+  // Собираем заголовки, исключая служебные
   const requestHeaders = {};
   for (const [key, value] of Object.entries(req.headers)) {
     const lower = key.toLowerCase();
@@ -43,7 +51,6 @@ export default async function handler(req, res) {
   }
 
   try {
-    // Читаем тело запроса, если оно есть (для PUT, PROPFIND и т.д.)
     const bodyBuffer = await readBody(req);
     const fetchOptions = {
       method: req.method,
@@ -53,13 +60,9 @@ export default async function handler(req, res) {
       fetchOptions.body = bodyBuffer;
     }
 
-    // Отправляем запрос к целевому WebDAV-серверу
     const response = await fetch(target, fetchOptions);
-
-    // Читаем ответ как текст
     const responseBody = await response.text();
 
-    // Собираем заголовки ответа от WebDAV, добавляя CORS
     const responseHeaders = {};
     response.headers.forEach((value, name) => {
       responseHeaders[name] = value;
@@ -68,7 +71,6 @@ export default async function handler(req, res) {
     responseHeaders['access-control-allow-methods'] = 'GET, PUT, PROPFIND, OPTIONS, DELETE, MKCOL';
     responseHeaders['access-control-allow-headers'] = 'Authorization, Content-Type, Depth, Accept';
 
-    // Отправляем ответ обратно браузеру
     res.writeHead(response.status, responseHeaders);
     res.end(responseBody);
   } catch (error) {
