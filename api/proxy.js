@@ -1,62 +1,66 @@
-// Отключаем автоматический парсинг тела, чтобы корректно передавать любые данные
+// api/proxy.js
 export const config = {
-    api: {
-        bodyParser: false,
-    },
+  api: {
+    bodyParser: false,
+  },
 };
 
 export default async function handler(req, res) {
-    const { target } = req.query;
-    if (!target) {
-        return res.status(400).send('Missing "target" query parameter');
+  const { target } = req.query;
+  if (!target) {
+    return res.status(400).send('Missing "target" query parameter');
+  }
+
+  // CORS-заголовки
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, PROPFIND, OPTIONS, DELETE, MKCOL');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Depth, Accept');
+  res.setHeader('Access-Control-Max-Age', '86400');
+
+  if (req.method === 'OPTIONS') {
+    return res.status(200).end();
+  }
+
+  // Копируем заголовки, исключая служебные
+  const headers = {};
+  for (const [key, value] of Object.entries(req.headers)) {
+    const lower = key.toLowerCase();
+    if (lower !== 'host' && lower !== 'referer' && lower !== 'content-length' && lower !== 'transfer-encoding') {
+      headers[lower] = value;
+    }
+  }
+
+  try {
+    const fetchOptions = {
+      method: req.method,
+      headers: headers,
+    };
+
+    // Для методов с телом (PUT, PROPFIND) передаём тело запроса
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.body) {
+      fetchOptions.body = req.body;
     }
 
-    // Настройка CORS
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, PROPFIND, OPTIONS, DELETE, MKCOL');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Depth, Accept');
-    res.setHeader('Access-Control-Max-Age', '86400');
+    // Выполняем запрос к WebDAV-серверу
+    const response = await fetch(target, fetchOptions);
 
-    if (req.method === 'OPTIONS') {
-        return res.status(200).end();
-    }
+    // Читаем ответ как текст
+    const body = await response.text();
 
-    // Копируем заголовки, исключая служебные
-    const headers = {};
-    for (const [key, value] of Object.entries(req.headers)) {
-        const lower = key.toLowerCase();
-        if (lower !== 'host' && lower !== 'referer' && lower !== 'content-length' && lower !== 'transfer-encoding') {
-            headers[lower] = value;
-        }
-    }
+    // Собираем заголовки ответа от WebDAV-сервера
+    const responseHeaders = {};
+    response.headers.forEach((value, name) => {
+      responseHeaders[name] = value;
+    });
 
-    try {
-        const fetchOptions = {
-            method: req.method,
-            headers: headers,
-        };
+    // Добавляем CORS-заголовки
+    responseHeaders['access-control-allow-origin'] = '*';
+    responseHeaders['access-control-allow-methods'] = 'GET, PUT, PROPFIND, OPTIONS, DELETE, MKCOL';
+    responseHeaders['access-control-allow-headers'] = 'Authorization, Content-Type, Depth, Accept';
 
-        // Передаём тело запроса, если оно есть (для PUT, PROPFIND и т.д.)
-        if (req.method !== 'GET' && req.method !== 'HEAD' && req.body) {
-            fetchOptions.body = req.body; // это Buffer
-        }
-
-        const response = await fetch(target, fetchOptions);
-        const body = await response.text();
-
-        // Собираем заголовки ответа
-        const responseHeaders = {};
-        response.headers.forEach((value, name) => {
-            responseHeaders[name] = value;
-        });
-        // Добавляем CORS-заголовки
-        responseHeaders['access-control-allow-origin'] = '*';
-        responseHeaders['access-control-allow-methods'] = 'GET, PUT, PROPFIND, OPTIONS, DELETE, MKCOL';
-        responseHeaders['access-control-allow-headers'] = 'Authorization, Content-Type, Depth, Accept';
-
-        res.writeHead(response.status, responseHeaders);
-        res.end(body);
-    } catch (error) {
-        res.status(502).send('Proxy error: ' + error.message);
-    }
+    res.writeHead(response.status, responseHeaders);
+    res.end(body);
+  } catch (error) {
+    res.status(502).send('Proxy error: ' + error.message);
+  }
 }
